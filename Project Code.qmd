@@ -1,0 +1,361 @@
+---
+title: "CBE #2"
+author: "Adam Gehr"
+format: pdf
+editor: visual
+---
+
+## Libraries
+
+```{r setup}
+#| message: false
+#| error: false
+#| warning: false
+
+library(quanteda)
+library(tidyverse)
+library(udpipe)
+library(cluster)
+library(factoextra)
+library(gt)
+library(quanteda.textstats)
+library(quanteda.extras)
+library(ggraph)
+library(caret)
+```
+
+## Read in data
+
+```{r}
+#| message: false
+#| error: false
+#| warning: false
+
+load("C:\\Users\\ajgeh\\OneDrive\\Fall 2025\\Text Analysis\\Projects\\Final Project\\bibles_corpus.Rdata")
+
+load("C:\\Users\\ajgeh\\OneDrive\\Fall 2025\\Text Analysis\\Projects\\Final Project\\bibles_biber_sample.Rdata")
+```
+
+## Introduction
+
+Broad research question: What linguistic and stylistic features separate the Apostle Paul's letters from the rest of the New Testament?
+
+Options for analysis: - Collocations - Keywords - Part of speech (feature analysis)
+
+## Data
+
+We have several versions of the Bible & all books in each
+
+CBE will focus on... - Three versions (ASV, Darby, Webster) - New Testament only - Letters we "know" Paul wrote vs. books in contention/other known authors
+
+```{r}
+# Subset corpus for ASV & NT
+NT_corp <- corpus_subset(bibles_corpus, (version == "asv" | version == "dby" | version == "wbt") & testament == "NT")
+
+docvars(NT_corp, "author") <- c(rep(c(rep("Other", 5), rep("Paul", 13), rep("Other", 9)), 3))
+docvars(NT_corp)
+
+NT_dfm <- NT_corp |>
+  tokens(what = "word", remove_numbers = TRUE, remove_punct = TRUE) |>
+  tokens_compound(pattern = phrase(multiword_expressions)) |>
+  dfm()
+
+# Corpus composition table
+NT_tokens <- NT_corp |> 
+  tokens(what = "word", remove_numbers = TRUE, remove_punct = TRUE)
+
+NT_freq <- dfm(NT_tokens) |> 
+  textstat_frequency(groups = author)
+
+NT_freq |> 
+  group_by(group) |> 
+  summarize(Tokens = sum(frequency)) |> 
+  gt() |> 
+  fmt_integer() |> 
+  cols_label(
+    group = md("**Author**"),
+    Tokens = md("**Tokens**")
+  ) |> 
+  grand_summary_rows(
+    columns = Tokens,
+    fns = list(
+      Total ~ sum(Tokens)
+    ),
+    fmt = ~ fmt_integer(.))
+```
+
+## Keyness
+
+```{r}
+# Keyness for Paul's letters as target, rest of NT as reference
+paul_dfm <- dfm_subset(NT_dfm, 
+                       bookname == "Romans" |
+                       bookname == "1 Corinthians" |
+                       bookname == "2 Corinthians" |
+                       bookname == "Galatians" |
+                       bookname == "Ephesians" |
+                       bookname == "Philippians" |
+                       bookname == "Colossians" |
+                       bookname == "1 Thessalonians" |
+                       bookname == "2 Thessalonians" |
+                       bookname == "1 Timothy" |
+                       bookname == "2 Timothy" |
+                       bookname == "Titus" |
+                       bookname == "Philemon") |> 
+  dfm_trim(min_termfreq = 1)
+
+otherNT_dfm <- dfm_subset(NT_dfm, 
+                       bookname == "Matthew" |
+                       bookname == "Mark" |
+                       bookname == "Luke" |
+                       bookname == "John" |
+                       bookname == "Acts" |
+                       bookname == "Hebrews" |
+                       bookname == "James" |
+                       bookname == "1 Peter" |
+                       bookname == "2 Peter" |
+                       bookname == "1 John" |
+                       bookname == "2 John" |
+                       bookname == "3 John" |
+                       bookname == "Jude" |
+                       bookname == "Revelation") |> 
+  dfm_trim(min_termfreq = 1)
+
+# Keyness table
+paul_kw <- keyness_table(paul_dfm, otherNT_dfm)
+paul_kw |>
+  arrange(desc(LL)) |>
+  head(10) |>
+  gt() |>
+  fmt_number(columns = c("LL", "LR", "Per_10.6_Tar", "Per_10.6_Ref", "DP_Tar", "DP_Ref"),
+             decimals = 2) |>
+  fmt_number(columns = "PV",
+             decimals = 5)
+```
+
+Christ is the most key word in Paul's letters compared to the rest of the New Testament. Different authors write about God differently (e.g., God, Jesus, Christ, Lord, etc.). It could be interesting to investigate collocations across these variations throughout the New Testament.
+
+# Collocations
+
+```{r}
+# Tokenize corpus
+NT_tokens <- NT_corp |> 
+  tokens(what = "word", remove_numbers = TRUE, remove_punct = TRUE)
+
+# Christ collocations
+Christ_col <- collocates_by_MI(NT_tokens, "christ", left = 3, right = 3) |> 
+  filter(col_freq >= 3 & PMI >= 3)
+
+God_col <- collocates_by_MI(NT_tokens, "god", left = 3, right = 3) |> 
+  filter(col_freq >= 3 & PMI >= 3)
+
+Lord_col <- collocates_by_MI(NT_tokens, "lord", left = 3, right = 3) |> 
+  filter(col_freq >= 3 & PMI >= 3)
+```
+
+```{r}
+net <- col_network(head(Christ_col, 10), 
+                   head(God_col, 10), 
+                   head(Lord_col, 10))
+
+ggraph(net, weight = link_weight, layout = "stress") + 
+  geom_edge_link(color = "gray80", alpha = .75) + 
+  geom_node_point(aes(alpha = node_weight, size = 3, color = n_intersects)) +
+  geom_node_text(aes(label = label), repel = T, size = 5) +
+  scale_alpha(range = c(0.2, 0.9)) +
+  theme_graph() +
+  theme(legend.position="none")
+```
+
+Different collocates indicate that writing "Christ" has different context compared to writing "God" or "Lord". This indicates that Christ being key in Paul's letters indicate a different stylistic intent for these books, focused more on the purpose of the Gospel and the mission of Jesus, rather than the reverance or holiness of His name.
+
+# Parse ASV NT for part of speech tag
+
+```{r}
+# Subset for ASV only
+nt_asv <- data.frame(corpus_subset(NT_corp, version == "asv"))
+nt_asv$book <- rownames_to_column(nt_asv)
+nt_asv <- nt_asv[, -1]
+names(nt_asv) <- c("book", "text")
+
+# Get book names
+nt_asv$book <- c("Matthew", "Mark", "Luke", "John", 
+                 "Acts", "Romans", 
+                 "1 Corinthians", "2 Corinthians", "Galatians", 
+                 "Ephesians", "Philippians", "Colossians", 
+                 "1 Thessalonians", "2 Thessalonians", "1 Timothy", "2 Timothy",
+                 "Titus", "Philemon", "Hebrews", "James", "1 Peter", "2 Peter", 
+                 "1 John", "2 John", "3 John", "Jude", "Revelation")
+
+# Load udpipe model and parse
+ud_model <- udpipe_load_model("C:\\Users\\ajgeh\\OneDrive\\Fall 2025\\Text Analysis\\Labs\\Lab Set 3\\english-ewt-ud-2.5-191206.udpipe")
+
+annotation <- udpipe_annotate(ud_model, x = nt_asv$text, doc_id = nt_asv$book, parser = "none")
+
+# Set up tokens
+anno_edit <- annotation |>
+  as_tibble() |>
+  unite("upos", upos:xpos)
+
+asv_nt_tokens <- split(anno_edit$upos, anno_edit$doc_id)
+
+asv_nt_tokens <- as.tokens(asv_nt_tokens)
+asv_nt_tokens <- tokens_remove(asv_nt_tokens, "^punct_\\S+", valuetype = "regex")
+asv_nt_tokens <- tokens_remove(asv_nt_tokens, "^sym_\\S+", valuetype = "regex")
+asv_nt_tokens <- tokens_remove(asv_nt_tokens, "^x_\\S+", valuetype = "regex")
+
+# Create dfm
+asv_nt_dfm <- asv_nt_tokens |>
+  dfm() |>
+  dfm_weight(scheme = "prop") |>
+  convert(to = "data.frame")
+
+asv_nt_dfm <- asv_nt_dfm |>
+  column_to_rownames("doc_id")
+
+```
+
+# Scale and prep for clustering
+
+```{r}
+# Scale dfm
+asv_nt_dfm <- asv_nt_dfm |>
+  scale() |>
+  data.frame()
+
+
+# Create distance matrix
+d <- dist(asv_nt_dfm, method = "euclidean")
+
+# Cluster with Ward's linkage and plot
+hc <- hclust(d, method = "ward.D2")
+plot(hc, cex = 0.6, hang = -1,
+     main = "Bible Cluster Dendrogram", sub = "", 
+     xlab = "", ylab = "Distance")
+rect.hclust(hc, k = 4)
+
+# Scree plot for k
+fviz_nbclust(asv_nt_dfm, FUN = hcut, method = "silhouette")
+```
+
+# Random forest for Hebrews authorship
+```{r}
+# New Testament tokens
+NT_dfm <- NT_tokens |>
+  dfm() |>
+  dfm_weight(scheme = "prop") |>
+  convert(to = "data.frame")
+
+# Get the tokens in decreasing order of frequency
+words_by_freq <- names(sort(colMeans(NT_dfm[, -1]), decreasing = TRUE))
+
+# Get booknames and authors from metadata
+NT_dfm$doc_id <- paste0(docvars(NT_tokens, "bookname"), "_", docvars(NT_tokens, "version"))
+NT_dfm$author <- docvars(NT_tokens, "author")
+
+# Reorder columns
+NT_dfm <- NT_dfm |>
+  select(doc_id, author, all_of(words_by_freq))
+
+```
+
+```{r}
+# Train model on everything but Hebrews
+train_dfm <- NT_dfm |>
+  filter(doc_id != "Hebrews_asv",
+         doc_id != "Hebrews_dby",
+         doc_id != "Hebrews_wbt") |>
+  mutate(author = factor(author)) |>
+  column_to_rownames("doc_id")
+
+# Change column names to title
+colnames(train_dfm)[-1] <- colnames(train_dfm)[-1] |>
+  str_to_title()
+
+# Set up Hebrews as testing set
+test_dfm <- NT_dfm |>
+  filter(doc_id == "Hebrews_asv" |
+         doc_id == "Hebrews_dby" |
+         doc_id == "Hebrews_wbt") |>
+  column_to_rownames("doc_id")
+
+# Change column names to title
+colnames(test_dfm)[-1] <- colnames(test_dfm)[-1] |>
+  str_to_title()
+```
+
+```{r}
+# Set up random forest
+#| warning: false
+#| message: false
+
+set.seed(123)
+
+hebrews_m1 <- train(author ~ ., data = train_dfm,
+                method = "rf", trControl = trainControl(savePredictions = "final"))
+
+# Predict Hebrews author
+pred_hebrews <- predict(hebrews_m1, test_dfm)
+
+# Probability of authorship
+predict(hebrews_m1, test_dfm, type = "prob") |>
+  gt()
+
+# Variable importance
+hebrews_imp <- varImp(hebrews_m1, scale = TRUE)
+plot(hebrews_imp, top = 10)
+```
+
+```{r}
+# Bring in other NT authors
+NT_dfm2 <- NT_dfm
+NT_dfm2$author <- rep(c("Matthew", "John Mark", "Luke", "John", "Luke", rep("Paul", 13), "Unknown", "James", "Peter", "Peter", "John", "John", "John", "Jude", "John"), 3)
+
+# Train new model on everything but Hebrews
+train_dfm2 <- NT_dfm2 |>
+  filter(doc_id != "Hebrews_asv",
+         doc_id != "Hebrews_dby",
+         doc_id != "Hebrews_wbt") |>
+  mutate(author = factor(author)) |>
+  column_to_rownames("doc_id")
+
+# Change column names to title
+colnames(train_dfm2)[-1] <- colnames(train_dfm2)[-1] |>
+  str_to_title()
+
+# Set up Hebrews as testing set
+test_dfm2 <- NT_dfm2 |>
+  filter(doc_id == "Hebrews_asv" |
+         doc_id == "Hebrews_dby" |
+         doc_id == "Hebrews_wbt") |>
+  column_to_rownames("doc_id")
+
+# Change column names to title
+colnames(test_dfm2)[-1] <- colnames(test_dfm2)[-1] |>
+  str_to_title()
+
+```
+
+```{r}
+# Set up random forest
+#| warning: false
+#| message: false
+
+set.seed(81425)
+
+hebrews_m2 <- train(author ~ ., data = train_dfm2,
+                method = "rf", trControl = trainControl(savePredictions = "final"))
+
+# Predict Hebrews author
+pred_hebrews2 <- predict(hebrews_m2, test_dfm2)
+
+# Probability of authorship
+predict(hebrews_m2, test_dfm2, type = "prob") |>
+  mutate(Version = c("ASV", "Darby", "Webster")) |> 
+  gt(caption = "Hebrews Authorship Predictions")
+
+# Variable importance
+hebrews_imp2 <- varImp(hebrews_m2, scale = TRUE)
+plot(hebrews_imp2, top = 10)
+```
+
